@@ -10,5 +10,6 @@ _tmp*
 mobu_history_test/
 scratch/
 
-# Transient capture evidence from agent sessions.
+# Transient capture/release evidence from agent sessions.
 .codex-proof/
+.release-proof/
