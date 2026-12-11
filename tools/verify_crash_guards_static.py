@@ -33,6 +33,9 @@ REQUIRED = {
     "aminate_mobu.py": [
         "QT_PANEL_BUILD_VERSION = 27",
         "def _qt_object_is_valid(value):",
+        "RUNTIME_LIFECYCLE_VERSION = 1",
+        "def shutdown_runtime(drain_events=False):",
+        "_RUNTIME_WATCHERS.append((source, callback))",
         "QtCore.QTimer.singleShot(0, _restore_app_theme)",
     ],
     "install_aminate_mobu_dragdrop.py": [

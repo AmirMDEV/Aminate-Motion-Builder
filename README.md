@@ -26,6 +26,33 @@ Manual fallback:
 
 ## More Feature Videos
 
+### Developer lifecycle and RAM regression
+
+Normal launch and installation reuse the loaded build. Restart MotionBuilder
+once when adopting lifecycle support from an older build. Thereafter the explicit
+`launch_aminate_mobu.reload_runtime()` developer command detaches registered SDK
+callbacks by their original identities, removes the tooltip filter, stops owned
+timers, closes Aminate and History UI, restores the host theme, and drains Qt
+deferred deletion before reloading. Run it on the host UI thread from the Python
+editor or bridge, never from an Aminate signal handler. It does not edit the scene.
+
+Run the automated regression in an existing MotionBuilder process:
+
+```python
+import runpy
+test = runpy.run_path(r"C:\path\to\Aminate-Motionbuilder\tools\verify_reload_ram_runtime.py")
+test["run"](cycles=20, warmup=3, report_path=r"C:\temp\aminate-reload-ram.json")
+```
+
+The report records PID, source, working set and private bytes after GC for every
+measured cycle. It fails on retained old callbacks, duplicate docks/toolbars,
+incomplete repeated shutdown, private growth above 32 MiB, or a private-memory
+regression slope above 1 MiB per cycle after warmup. Budgets are explicit arguments;
+working set is diagnostic because the host and OS can retain shared pages. The
+test leaves Aminate open. It does not prove native application exit; verify that
+separately in a disposable host session. SDK-free callback checks run with
+`python tools/test_runtime_lifecycle.py`.
+
 ### Auto Map Skeleton And T-Pose Frame 0
 
 [Open the Auto Map and T-Pose video](https://github.com/AmirMDEV/Aminate-Motion-Builder/releases/download/v0.1.1-beta/Mobu_Automap_and_Tpose.mp4)

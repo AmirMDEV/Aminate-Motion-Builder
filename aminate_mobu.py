@@ -55,6 +55,11 @@ from pyfbsdk import (
 )
 import pyfbsdk_additions
 
+# importlib.reload reuses this dictionary. Detach the previous generation while
+# its callback identities and Qt classes still exist, before replacing globals.
+if callable(globals().get("shutdown_runtime")):
+    shutdown_runtime(drain_events=True)
+
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
     from shiboken6 import getCppPointer, isValid as shiboken_is_valid, wrapInstance
@@ -79,6 +84,7 @@ QT_DOCK_OBJECT_NAME = "aminateMobuDock"
 QT_LAUNCHER_TOOLBAR_OBJECT_NAME = "aminateMobuLauncherToolbar"
 QT_LAUNCHER_BUTTON_OBJECT_NAME = "aminateMobuLauncherButton"
 QT_PANEL_BUILD_VERSION = 27
+RUNTIME_LIFECYCLE_VERSION = 1
 LAUNCHER_ICON_RELATIVE_PATH = os.path.join("assets", "icons", "aminate_toolbar_18.png")
 STARTUP_BOOTSTRAP_FILENAME = "aminate_mobu_startup.py"
 MB_DOCUMENTS_ROOT = os.path.join(
@@ -1218,6 +1224,8 @@ _WARNING_LAST_SHOWN = {}
 _WARNING_HISTORY = []
 _STATUS_LINES = []
 _CALLBACKS_INSTALLED = False
+_RUNTIME_WATCHERS = []
+_RUNTIME_SHUTTING_DOWN = False
 _PROP_MARKER_BASE_NAME = DEFAULT_PROP_MARKER_BASE_NAME
 _SKELETON_SCOPE_ROOT_NAME = ""
 _ACTIVE_THEME = DEFAULT_THEME_KEY
@@ -2015,7 +2023,11 @@ if QtCore is not None and QtWidgets is not None:
             self._animation_group.addAnimation(opacity_anim)
             self._animation_group.addAnimation(geometry_anim)
             self._animation_group.start(QtCore.QAbstractAnimation.DeleteWhenStopped)
-            QtCore.QTimer.singleShot(7000, self.hide)
+            if not hasattr(self, "_hide_timer"):
+                self._hide_timer = QtCore.QTimer(self)
+                self._hide_timer.setSingleShot(True)
+                self._hide_timer.timeout.connect(self.hide)
+            self._hide_timer.start(7000)
 
 
 def _show_rich_tooltip(text, global_pos):
@@ -5609,7 +5621,7 @@ def _on_connection_data_notify(control, event):
 
 
 def _on_file_exit(control=None, event=None):
-    remove_runtime_watchers()
+    shutdown_runtime()
 
 
 def install_runtime_watchers():
@@ -5618,39 +5630,83 @@ def install_runtime_watchers():
         return
     system = FBSystem()
     app = FBApplication()
-    system.Scene.OnChange.Add(_on_scene_change)
+    registrations = [
+        (system.Scene.OnChange, _on_scene_change),
+        (getattr(system.Scene, "OnTakeChange", None), _on_take_change),
+        (system.OnConnectionDataNotify, _on_connection_data_notify),
+        (app.OnFileExit, _on_file_exit),
+    ]
     try:
-        system.Scene.OnTakeChange.Add(_on_take_change)
+        for source, callback in registrations:
+            if source is None:
+                continue
+            source.Add(callback)
+            _RUNTIME_WATCHERS.append((source, callback))
     except Exception:
-        pass
-    system.OnConnectionDataNotify.Add(_on_connection_data_notify)
-    app.OnFileExit.Add(_on_file_exit)
+        remove_runtime_watchers()
+        raise
     _CALLBACKS_INSTALLED = True
 
 
 def remove_runtime_watchers():
     global _CALLBACKS_INSTALLED
-    if not _CALLBACKS_INSTALLED:
+    failures = []
+    for source, callback in reversed(_RUNTIME_WATCHERS[:]):
+        try:
+            source.Remove(callback)
+        except Exception:
+            failures.append((source, callback))
+    _RUNTIME_WATCHERS[:] = list(reversed(failures))
+    _CALLBACKS_INSTALLED = bool(_RUNTIME_WATCHERS)
+    if failures:
+        raise RuntimeError("Could not detach {0} Aminate callback(s).".format(len(failures)))
+
+
+def shutdown_runtime(drain_events=False):
+    """Release only Aminate resources; repeated shutdown is harmless.
+
+    Event draining is for explicit developer reload, never host-exit callbacks.
+    A detach failure prevents reload rather than losing the old identities.
+    """
+    global _RUNTIME_SHUTTING_DOWN, _QT_TOOLTIP_FILTER, _QT_RICH_TOOLTIP, _TOAST
+    if _RUNTIME_SHUTTING_DOWN:
         return
-    system = FBSystem()
-    app = FBApplication()
+    _RUNTIME_SHUTTING_DOWN = True
     try:
-        system.Scene.OnChange.Remove(_on_scene_change)
-    except Exception:
-        pass
-    try:
-        system.Scene.OnTakeChange.Remove(_on_take_change)
-    except Exception:
-        pass
-    try:
-        system.OnConnectionDataNotify.Remove(_on_connection_data_notify)
-    except Exception:
-        pass
-    try:
-        app.OnFileExit.Remove(_on_file_exit)
-    except Exception:
-        pass
-    _CALLBACKS_INSTALLED = False
+        remove_runtime_watchers()
+        app = _qt_application()
+        if _qt_object_is_valid(_QT_TOOLTIP_FILTER) and app is not None:
+            app.removeEventFilter(_QT_TOOLTIP_FILTER)
+        import sys
+        history = sys.modules.get("aminate_mobu_history")
+        if history is not None:
+            window = getattr(history, "GLOBAL_WINDOW", None)
+            if _qt_object_is_valid(window):
+                window.close()
+            controller = getattr(history, "GLOBAL_CONTROLLER", None)
+            if controller is not None:
+                controller.shutdown()
+            history.GLOBAL_WINDOW = None
+            history.GLOBAL_CONTROLLER = None
+        for value in (_QT_TOOLTIP_FILTER, _QT_RICH_TOOLTIP, _TOAST):
+            if not _qt_object_is_valid(value):
+                continue
+            if QtCore is not None:
+                for timer in value.findChildren(QtCore.QTimer):
+                    timer.stop()
+            if hasattr(value, "_done"):
+                value._done = None
+            if hasattr(value, "hide"):
+                value.hide()
+            value.deleteLater()
+        _QT_TOOLTIP_FILTER = _QT_RICH_TOOLTIP = _TOAST = None
+        reset_runtime_state(clear_tool=True)
+        if drain_events and app is not None and QtCore is not None:
+            QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+            app.processEvents()
+            QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    finally:
+        _RUNTIME_SHUTTING_DOWN = False
 
 
 def _tool_intro_lines():
@@ -6806,6 +6862,7 @@ __all__ = [
     "maybe_warn_control_rig_mode",
     "maybe_warn_lock_definition",
     "remove_runtime_watchers",
+    "shutdown_runtime",
     "rename_constraints_to_easy_names",
     "reset_runtime_state",
     "run_scene_cleaner",

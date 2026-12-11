@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-11
+
+- Track SDK callback sources and original callable identities; roll back partial registration and retain failed removals for retry.
+- Add idempotent full runtime shutdown for host exit and guarded developer reload, including tooltip filter, timer, toast, toolbar, dock, History, and theme cleanup.
+- Replace the rich-tooltip static single-shot timer with a parent-owned stoppable timer.
+- Add SDK-free lifecycle regression checks and a live repeated reload test with private-memory samples, explicit growth/slope budgets, callback collection checks, and shutdown proof.
+
 ## 2026-07-25
 
 - Put the H.264 `40 Seconds to Mocap` premiere video at the top of the public README and GitHub release notes using GitHub's native inline video player.
